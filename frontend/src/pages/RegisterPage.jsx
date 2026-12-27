@@ -8,6 +8,7 @@ function RegisterPage() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -50,147 +51,146 @@ function RegisterPage() {
     name.trim().length > 0 && email.trim().length > 0 && password.length >= 6;
 
   return (
-    <div className="w-full max-w-[430px] bg-white text-gray-900 rounded-[26px] sm:rounded-[30px] p-6 sm:p-9 shadow-[0_20px_60px_rgba(0,0,0,0.32)] relative">
-      {/* Brand Logo Header: SYNCSPACE [ID] */}
-      <div className="flex items-center justify-center gap-1.5 mb-7">
-        <span className="font-supercell-bd text-xl sm:text-2xl tracking-wide text-black uppercase">
-          SYNCSPACE
-        </span>
-        <span className="bg-black text-white font-supercell-bd text-xs sm:text-sm px-2.5 py-0.5 rounded-lg tracking-wider">
-          ID
-        </span>
-      </div>
-
-      {/* Stepper Bar */}
-      <div className="mb-7">
-        <div className="flex items-center justify-between mb-2.5 px-0.5">
-          <span className="font-supercell-bd text-base sm:text-lg font-bold text-black tracking-tight">
-            Register
-          </span>
-          <span className="font-supercell-bd text-base sm:text-lg font-bold text-[#8d95a1]">
-            Verify
-          </span>
-        </div>
-        <div className="relative w-full h-5 sm:h-6 rounded-full bg-gradient-to-r from-[#2176ff] via-[#00c0f0] to-[#2dd4bf] flex items-center px-1 shadow-inner">
-          <div className="w-4 h-4 sm:w-4.5 sm:h-4.5 bg-white rounded-full shadow-md shrink-0 ml-0.5" />
-        </div>
-      </div>
-
-      {/* Title & Description */}
-      <div className="text-center mb-6">
-        <h1 className="font-supercell-bd text-xl sm:text-2xl whitespace-pre-wrap text-heading-black text-pretty tracking-tight mb-2">
-          Register for <span>SyncSpace</span>
+    <div className="w-full max-w-[420px] bg-surface-container-lowest border border-[#E8E8E5] rounded-xl shadow-xs p-6 sm:p-8">
+      {/* Header */}
+      <div className="mb-6">
+        <p className="font-code-sm text-code-sm uppercase tracking-wider text-outline mb-2">
+          Get Started
+        </p>
+        <h1 className="font-serif text-[32px] leading-[38px] tracking-[-0.02em] font-medium text-on-surface mb-1.5">
+          Create your account
         </h1>
-        <p className="text-xs sm:text-sm text-[#555555] font-medium leading-relaxed max-w-xs mx-auto">
-          Enter your details to create your collaborative workspace account.
+        <p className="font-body-sm text-body-sm text-on-surface-variant">
+          Set up your account to write and share documents in real time.
         </p>
       </div>
 
       {/* Error Alert */}
       {error && (
-        <div className="mb-5 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm flex items-center gap-2">
-          <span className="material-symbols-outlined text-[18px] text-red-500 shrink-0">
+        <div
+          role="alert"
+          className="mb-5 p-3 rounded-lg bg-error-container text-on-error-container font-body-sm text-body-sm flex items-start gap-2"
+        >
+          <span className="material-symbols-outlined text-[18px] shrink-0 mt-px">
             error
           </span>
-          <span className="break-words font-medium">{error}</span>
+          <span className="break-words">{error}</span>
         </div>
       )}
 
       {/* Form */}
-      <form onSubmit={handleSubmit} className="space-y-3.5">
+      <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label htmlFor="name" className="sr-only">
-            Full Name
+          <label
+            htmlFor="name"
+            className="block font-label-sm text-label-sm font-medium text-on-surface-variant mb-1.5"
+          >
+            Full name
           </label>
           <input
             id="name"
             type="text"
+            autoComplete="name"
             value={name}
             onChange={(e) => {
               setName(e.target.value);
               if (error) setError("");
             }}
             required
-            placeholder="Enter your full name"
-            className="w-full px-4 py-3 rounded-xl border-2 border-gray-200/90 text-gray-900 text-sm sm:text-base placeholder:text-gray-400 shadow-[0_2px_6px_rgba(0,0,0,0.05)] hover:shadow-sm focus:shadow-md focus:outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100/50 transition-all font-sans"
+            placeholder="Your name"
+            className="w-full px-3.5 py-2.5 rounded-lg bg-surface-container-lowest border border-[#E8E8E5] text-on-surface font-body-md text-body-md placeholder:text-outline focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 transition-colors"
           />
         </div>
 
         <div>
-          <label htmlFor="email" className="sr-only">
-            Email address
+          <label
+            htmlFor="email"
+            className="block font-label-sm text-label-sm font-medium text-on-surface-variant mb-1.5"
+          >
+            Email
           </label>
           <input
             id="email"
             type="email"
+            autoComplete="email"
             value={email}
             onChange={(e) => {
               setEmail(e.target.value);
               if (error) setError("");
             }}
             required
-            placeholder="Enter your email"
-            className="w-full px-4 py-3 rounded-xl border-2 border-gray-200/90 text-gray-900 text-sm sm:text-base placeholder:text-gray-400 shadow-[0_2px_6px_rgba(0,0,0,0.05)] hover:shadow-sm focus:shadow-md focus:outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100/50 transition-all font-sans"
+            placeholder="Enter email"
+            className="w-full px-3.5 py-2.5 rounded-lg bg-surface-container-lowest border border-[#E8E8E5] text-on-surface font-body-md text-body-md placeholder:text-outline focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 transition-colors"
           />
         </div>
 
         <div>
-          <label htmlFor="password" className="sr-only">
-            Password
-          </label>
-          <input
-            id="password"
-            type="password"
-            value={password}
-            onChange={(e) => {
-              setPassword(e.target.value);
-              if (error) setError("");
-            }}
-            required
-            minLength={6}
-            placeholder="Enter your password (min. 6 characters)"
-            className="w-full px-4 py-3 rounded-xl border-2 border-gray-200/90 text-gray-900 text-sm sm:text-base placeholder:text-gray-400 shadow-[0_2px_6px_rgba(0,0,0,0.05)] hover:shadow-sm focus:shadow-md focus:outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100/50 transition-all font-sans"
-          />
+          <div className="flex items-center justify-between mb-1.5">
+            <label
+              htmlFor="password"
+              className="block font-label-sm text-label-sm font-medium text-on-surface-variant"
+            >
+              Password
+            </label>
+            <span className="font-body-sm text-[12px] text-outline">
+              Min. 6 characters
+            </span>
+          </div>
+          <div className="relative">
+            <input
+              id="password"
+              type={showPassword ? "text" : "password"}
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (error) setError("");
+              }}
+              required
+              minLength={6}
+              placeholder="Create a password"
+              className="w-full pl-3.5 pr-10 py-2.5 rounded-lg bg-surface-container-lowest border border-[#E8E8E5] text-on-surface font-body-md text-body-md placeholder:text-outline focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 transition-colors"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? "Hide password" : "Show password"}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-outline hover:text-on-surface transition-colors cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[18px]">
+                {showPassword ? "visibility_off" : "visibility"}
+              </span>
+            </button>
+          </div>
         </div>
 
-        {/* Action Buttons */}
-        <div className="space-y-3 pt-3">
-          <button
-            type="submit"
-            disabled={loading || !isFormValid}
-            className={`w-full py-3.5 px-6 rounded-full font-supercell-bd uppercase tracking-wider text-xs sm:text-sm transition-all flex items-center justify-center gap-2 ${!isFormValid || loading
-              ? "bg-[#c4dcfe] text-white cursor-not-allowed"
-              : "bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white shadow-md hover:shadow-lg cursor-pointer active:scale-[0.99]"
-              }`}
-          >
-            {loading ? (
-              <>
-                <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                <span>CREATING ID…</span>
-              </>
-            ) : (
-              <span>CREATE ID</span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigate("/login")}
-            className="w-full py-3.5 px-6 rounded-full font-supercell-bd uppercase tracking-wider text-xs sm:text-sm border-2 border-gray-200 bg-white text-gray-700 hover:bg-gray-50 hover:border-gray-300 transition-all cursor-pointer text-center"
-          >
-            CANCEL
-          </button>
-        </div>
+        <button
+          type="submit"
+          disabled={loading || !isFormValid}
+          className="w-full mt-2 py-2.5 px-4 rounded-lg bg-primary hover:bg-primary-container text-on-primary font-label-md text-label-md font-medium shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-primary"
+        >
+          {loading ? (
+            <>
+              <span className="w-4 h-4 border-2 border-on-primary border-t-transparent rounded-full animate-spin" />
+              <span>Creating account…</span>
+            </>
+          ) : (
+            <span>Create account</span>
+          )}
+        </button>
       </form>
 
-      {/* Bottom Switch Link */}
-      <div className="mt-6 text-center">
-        <Link
-          to="/login"
-          className="text-xs sm:text-sm font-semibold text-blue-600 hover:underline hover:text-blue-700 transition-colors"
-        >
-          Already have a SyncSpace ID? Log In
-        </Link>
+      {/* Switch to Login */}
+      <div className="mt-6 pt-5 border-t border-[#E8E8E5] text-center">
+        <p className="font-body-sm text-body-sm text-on-surface-variant">
+          Already have an account?{" "}
+          <Link
+            to="/login"
+            className="text-primary font-medium hover:underline transition-colors"
+          >
+            Sign in
+          </Link>
+        </p>
       </div>
     </div>
   );

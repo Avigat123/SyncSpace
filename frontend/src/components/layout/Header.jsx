@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import useTheme from "../../hooks/useTheme";
 import useAuth from "../../hooks/useAuth";
 import { getInitials } from "../../utils/helpers";
+import SyncSpaceLogo from "./SyncSpaceLogo";
 
 export default function Header() {
   const location = useLocation();
@@ -60,9 +61,7 @@ export default function Header() {
             to="/dashboard"
             className="flex items-center gap-2.5 text-on-surface hover:opacity-90 transition-opacity"
           >
-            <div className="w-8 h-8 rounded-lg bg-primary-container text-on-primary flex items-center justify-center font-bold text-sm shadow-xs shrink-0">
-              S
-            </div>
+            <SyncSpaceLogo />
             <span className="font-headline-sm text-headline-sm font-bold tracking-tight">
               SyncSpace
             </span>

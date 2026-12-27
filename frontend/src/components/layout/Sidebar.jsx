@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import useAuth from "../../hooks/useAuth";
 import useTheme from "../../hooks/useTheme";
 import { getInitials } from "../../utils/helpers";
+import SyncSpaceLogo from "./SyncSpaceLogo";
 
 export default function Sidebar({ isOpen, onClose }) {
   const location = useLocation();
@@ -92,9 +93,7 @@ export default function Sidebar({ isOpen, onClose }) {
           {/* Brand header */}
           <div className="h-16 px-space-lg flex items-center justify-between border-b border-[#E8E8E5]">
             <Link to="/dashboard" className="flex items-center gap-space-sm min-w-0" onClick={onClose}>
-              <div className="w-8 h-8 rounded-lg bg-primary-container text-on-primary flex items-center justify-center font-bold text-sm shadow-xs flex-shrink-0">
-                S
-              </div>
+              <SyncSpaceLogo />
               <div className="flex flex-col min-w-0">
                 <span className="font-headline-sm text-headline-sm text-on-surface tracking-tight truncate leading-none">
                   SyncSpace
