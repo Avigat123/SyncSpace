@@ -1,72 +1,135 @@
 import { Server } from "socket.io";
 import { createAdapter } from "@socket.io/redis-adapter";
-import { createClient } from "redis";
-import { formatRedisError } from "../config/redis.js";
+import {
+    formatRedisError,
+    isRedisMandatory,
+    getRedisPublisher,
+    connectAdapterSubscriber,
+} from "../config/redis.js";
 
 import registerDocumentHandlers from "./document.socket.js";
 import socketAuth from "./socketAuth.js";
-import { setIO } from "./socketInstance.js";
+import { setIO, hasIO, getIO } from "./socketInstance.js";
+import { corsOriginValidator } from "../config/cors.js";
+
+const SOCKET_SERVER_STATE_KEY = "__syncspaceSocketServerState";
+
+function getSocketServerState() {
+    if (!globalThis[SOCKET_SERVER_STATE_KEY]) {
+        globalThis[SOCKET_SERVER_STATE_KEY] = new WeakMap();
+    }
+    return globalThis[SOCKET_SERVER_STATE_KEY];
+}
 
 export default async function initializeSocket(server, options = {}) {
     const { redisAvailable = false } = options;
+    const redisRequired = isRedisMandatory();
+    const stateMap = getSocketServerState();
+    const existing = stateMap.get(server);
 
-    const io = new Server(server, {
-        cors: {
-            origin: (origin, callback) => {
-                const allowed = process.env.CLIENT_URL;
-
-                if (!origin || origin === allowed) {
-                    callback(null, true);
-                } else {
-                    callback(new Error(`CORS: origin ${origin} not allowed`));
-                }
-            },
-            credentials: true,
-        },
-    });
-
-    if (redisAvailable) {
-        try {
-            const pubClient = createClient({
-                url: process.env.REDIS_URL || "redis://localhost:6379",
-                socket: {
-                    connectTimeout: 3000,
-                    reconnectStrategy: (retries) => Math.min(retries * 500, 3000),
-                },
-            });
-
-            const subClient = pubClient.duplicate();
-
-            pubClient.on("error", (err) =>
-                console.warn("[Redis Publisher Error]", formatRedisError(err))
-            );
-
-            subClient.on("error", (err) =>
-                console.warn("[Redis Subscriber Error]", formatRedisError(err))
-            );
-
-            await Promise.all([pubClient.connect(), subClient.connect()]);
-
-            io.adapter(createAdapter(pubClient, subClient));
-
-            console.log("[Socket.IO] Redis adapter connected (distributed mode)");
-        } catch (err) {
-            console.warn(`[Socket.IO] Could not attach Redis adapter: ${formatRedisError(err)}. Falling back to in-memory adapter.`);
-        }
-    } else {
-        console.log("[Socket.IO] Running with in-memory adapter (standalone mode)");
+    if (existing?.io) {
+        return existing.io;
     }
 
-    setIO(io);
+    if (existing?.promise) {
+        return existing.promise;
+    }
 
-    io.use(socketAuth);
+    if (hasIO()) {
+        const activeIO = getIO();
+        if (activeIO.httpServer === server) {
+            stateMap.set(server, { io: activeIO, promise: null });
+            return activeIO;
+        }
+        throw new Error("Socket.IO is already initialized for a different HTTP server.");
+    }
 
-    io.on("connection", (socket) => {
-        console.log(
-            `[socket] connected id=${socket.id} user=${socket.user?.name ?? "unknown"}`
-        );
-        registerDocumentHandlers(io, socket);
+    const initPromise = (async () => {
+        if (!redisAvailable && redisRequired) {
+            throw new Error(
+                "[Socket.IO] Redis is required (production or REDIS_REQUIRED=true); refusing to fall back to in-memory adapter."
+            );
+        }
+
+        let pubClient = null;
+        let subClient = null;
+
+        if (redisAvailable) {
+            try {
+                pubClient = getRedisPublisher();
+                if (!pubClient?.isOpen) {
+                    throw new Error("Shared Redis publisher client is not connected");
+                }
+
+                subClient = await connectAdapterSubscriber();
+            } catch (err) {
+                const formatted = formatRedisError(err);
+                if (redisRequired) {
+                    throw new Error(
+                        `[Socket.IO] Required Redis adapter initialization failed: ${formatted}`,
+                        { cause: err }
+                    );
+                }
+                console.warn(
+                    `[Socket.IO] Could not connect Redis adapter subscriber: ${formatted}. Falling back to in-memory adapter (REDIS_REQUIRED=false).`
+                );
+                pubClient = null;
+                subClient = null;
+            }
+        }
+
+        const configuredTransports = (process.env.SOCKET_TRANSPORTS || "")
+            .split(",")
+            .map((t) => t.trim().toLowerCase())
+            .filter((t) => t === "websocket" || t === "polling");
+
+        const io = new Server(server, {
+            ...(configuredTransports.length > 0 ? { transports: configuredTransports } : {}),
+            cors: {
+                origin: corsOriginValidator,
+                credentials: true,
+            },
+        });
+
+        if (pubClient && subClient) {
+            try {
+                io.adapter(createAdapter(pubClient, subClient));
+                console.log("[Socket.IO] Redis adapter connected (distributed mode, reusing shared publisher)");
+            } catch (err) {
+                const formatted = formatRedisError(err);
+                if (redisRequired) {
+                    io.engine?.close();
+                    throw new Error(
+                        `[Socket.IO] Required Redis adapter attachment failed: ${formatted}`,
+                        { cause: err }
+                    );
+                }
+                console.warn(
+                    `[Socket.IO] Could not attach Redis adapter: ${formatted}. Falling back to in-memory adapter (REDIS_REQUIRED=false).`
+                );
+            }
+        } else if (!redisAvailable) {
+            console.log("[Socket.IO] Running with in-memory adapter (standalone mode)");
+        }
+
+        setIO(io);
+
+        io.use(socketAuth);
+
+        io.on("connection", (socket) => {
+            console.log(
+                `[socket] connected id=${socket.id} user=${socket.user?.name ?? "unknown"}`
+            );
+            registerDocumentHandlers(io, socket);
+        });
+
+        stateMap.set(server, { io, promise: null });
+        return io;
+    })().catch((error) => {
+        stateMap.delete(server);
+        throw error;
     });
 
-    return io;
+    stateMap.set(server, { io: null, promise: initPromise });
+    return initPromise;
 }

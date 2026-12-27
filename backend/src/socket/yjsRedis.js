@@ -1,92 +1,230 @@
 import "../config/env.js";
-import { createClient } from "redis";
 import { randomUUID } from "crypto";
 import * as Y from "yjs";
 import { getYDoc, removeYDoc } from "./yjsStore.js";
-import { getSharedDocumentGeneration, saveTimers } from "./store.js";
+import {
+    getSharedDocumentGeneration,
+    saveTimers,
+    setDocumentGenerationIfNewer,
+    withDocumentWriteLock,
+} from "./store.js";
+import { clearAccumulator } from "./yjsAccumulator.js";
 import { removeAwareness } from "./awarenessStore.js";
-import { isRedisOperational, formatRedisError } from "../config/redis.js";
+import { hasIO, getIO } from "./socketInstance.js";
+import {
+    isRedisOperational,
+    isRedisMandatory,
+    getRedisPublisher,
+    createRedisSocketOptions,
+    closeRedisClientSafely,
+    formatRedisError,
+} from "../config/redis.js";
 
-const redisUrl = process.env.REDIS_URL || "redis://localhost:6379";
+const YJS_REDIS_CACHE_KEY = "__syncspaceYjsRedisCache";
+const YJS_CHANNEL = "syncspace:yjs:updates";
+const RESTORE_CHANNEL = "syncspace:yjs:restores";
+const CONTROL_CHANNEL = "syncspace:doc:control";
 
-let yjsHasConnected = false;
-
-export const yjsPublisher = createClient({
-    url: redisUrl,
-    socket: {
-        connectTimeout: 3000,
-        reconnectStrategy: (retries) => {
-            if (!yjsHasConnected) return false;
-            return Math.min(retries * 500, 3000);
-        },
-    },
-});
-
-export const yjsSubscriber = createClient({
-    url: redisUrl,
-    socket: {
-        connectTimeout: 3000,
-        reconnectStrategy: (retries) => {
-            if (!yjsHasConnected) return false;
-            return Math.min(retries * 500, 3000);
-        },
-    },
-});
-
-// Always register error listeners immediately to prevent unhandled error events.
-yjsPublisher.on("error", (err) => {
-    if (isRedisOperational() && yjsHasConnected) {
-        console.warn("[Yjs Redis Publisher]", formatRedisError(err));
+function getYjsRedisCache() {
+    if (!globalThis[YJS_REDIS_CACHE_KEY]) {
+        globalThis[YJS_REDIS_CACHE_KEY] = {
+            subscriber: null,
+            subPromise: null,
+            hasConnected: false,
+            subscribedChannels: new Set(),
+            subscribingChannels: new Map(),
+            instanceId: randomUUID(),
+        };
+    } else if (!globalThis[YJS_REDIS_CACHE_KEY].subscribingChannels) {
+        globalThis[YJS_REDIS_CACHE_KEY].subscribingChannels = new Map();
     }
-});
+    return globalThis[YJS_REDIS_CACHE_KEY];
+}
 
-yjsSubscriber.on("error", (err) => {
-    if (isRedisOperational() && yjsHasConnected) {
-        console.warn("[Yjs Redis Subscriber]", formatRedisError(err));
-    }
-});
+export function getYjsPublisher() {
+    return getRedisPublisher();
+}
 
+export function getYjsSubscriber() {
+    return getYjsRedisCache().subscriber;
+}
+
+/**
+ * Lazily connects and caches the dedicated Yjs Redis subscriber client.
+ * Reuses the shared Redis publisher from config/redis.js instead of opening a second publisher.
+ */
 export async function connectYjsRedis() {
+    const cache = getYjsRedisCache();
+
     if (!isRedisOperational()) {
+        if (isRedisMandatory()) {
+            throw new Error("[Yjs Redis] Required shared Redis publisher is unavailable");
+        }
         console.log("[Yjs Redis] Skipped: Redis is disabled or offline (standalone mode)");
         return false;
     }
 
-    try {
-        await Promise.all([
-            yjsPublisher.connect(),
-            yjsSubscriber.connect(),
-        ]);
-
-        yjsHasConnected = true;
-        console.log("[Yjs Redis] Publisher and subscriber connected");
+    if (cache.subscriber?.isReady) {
         return true;
-    } catch (err) {
-        yjsHasConnected = false;
-        console.warn("[Yjs Redis] Connection failed:", formatRedisError(err));
+    }
+
+    if (cache.subPromise) {
+        return cache.subPromise;
+    }
+
+    if (cache.subscriber?.isOpen && cache.hasConnected) {
+        return true;
+    }
+
+    const publisher = getRedisPublisher();
+    if (!publisher?.isOpen) {
+        if (isRedisMandatory()) {
+            throw new Error("[Yjs Redis] Shared Redis publisher is not open");
+        }
         return false;
+    }
+
+    const connectPromise = (async () => {
+        if (cache.subscriber) {
+            const previous = cache.subscriber;
+            cache.subscriber = null;
+            cache.hasConnected = false;
+            cache.subscribedChannels.clear();
+            cache.subscribingChannels.clear();
+            await closeRedisClientSafely(previous);
+        }
+
+        const subscriber = publisher.duplicate({
+            socket: createRedisSocketOptions(() => cache.hasConnected),
+        });
+
+        // Always register error listener immediately to prevent unhandled error events.
+        subscriber.on("error", (err) => {
+            if (cache.subscriber !== subscriber) return;
+            if (cache.hasConnected) {
+                console.warn("[Yjs Redis Subscriber]", formatRedisError(err));
+            }
+        });
+
+        subscriber.on("reconnecting", () => {
+            if (cache.subscriber !== subscriber) return;
+            console.log("[Yjs Redis Subscriber] Reconnecting...");
+        });
+
+        subscriber.on("ready", () => {
+            if (cache.subscriber !== subscriber) return;
+            cache.hasConnected = true;
+        });
+
+        cache.subscriber = subscriber;
+
+        try {
+            await subscriber.connect();
+            cache.hasConnected = true;
+            console.log("[Yjs Redis] Subscriber connected (reusing shared Redis publisher)");
+            return true;
+        } catch (err) {
+            cache.hasConnected = false;
+            cache.subscribedChannels.clear();
+            cache.subscribingChannels.clear();
+            if (cache.subscriber === subscriber) {
+                cache.subscriber = null;
+            }
+            await closeRedisClientSafely(subscriber);
+
+            if (isRedisMandatory()) {
+                throw new Error(
+                    `[Yjs Redis] Required subscriber connection failed: ${formatRedisError(err)}`,
+                    { cause: err }
+                );
+            }
+
+            console.warn("[Yjs Redis] Connection failed:", formatRedisError(err));
+            return false;
+        }
+    })();
+
+    cache.subPromise = connectPromise;
+
+    try {
+        return await connectPromise;
+    } finally {
+        if (cache.subPromise === connectPromise) {
+            cache.subPromise = null;
+        }
     }
 }
 
-const YJS_CHANNEL = "syncspace:yjs:updates";
+/**
+ * Gracefully closes the cached Yjs Redis subscriber client.
+ * The shared publisher is closed by closeRedisClients().
+ */
+export async function closeYjsRedis() {
+    const cache = getYjsRedisCache();
+    const subscriber = cache.subscriber;
 
-const INSTANCE_ID = randomUUID();
+    cache.subscriber = null;
+    cache.subPromise = null;
+    cache.hasConnected = false;
+    cache.subscribedChannels.clear();
+    cache.subscribingChannels.clear();
+
+    await closeRedisClientSafely(subscriber);
+}
+
+async function subscribeChannelOnce(channel, handler, label) {
+    const cache = getYjsRedisCache();
+    if (!isRedisOperational() || !cache.subscriber?.isOpen) {
+        return false;
+    }
+
+    if (cache.subscribedChannels.has(channel)) {
+        return true;
+    }
+
+    const inFlight = cache.subscribingChannels.get(channel);
+    if (inFlight) {
+        return inFlight;
+    }
+
+    const subscriber = cache.subscriber;
+    const subscribePromise = (async () => {
+        await subscriber.subscribe(channel, handler);
+        if (cache.subscriber !== subscriber) {
+            return false;
+        }
+        cache.subscribedChannels.add(channel);
+        console.log(`[Yjs Redis] Subscribed to ${label}`);
+        return true;
+    })();
+
+    cache.subscribingChannels.set(channel, subscribePromise);
+
+    try {
+        return await subscribePromise;
+    } finally {
+        if (cache.subscribingChannels.get(channel) === subscribePromise) {
+            cache.subscribingChannels.delete(channel);
+        }
+    }
+}
 
 // Publish a local Yjs update to other backend instances.
 export async function publishYjsUpdate(documentId, update, generation) {
-    if (!isRedisOperational() || !yjsPublisher.isOpen) {
+    const publisher = getRedisPublisher();
+    if (!isRedisOperational() || !publisher?.isOpen) {
         return false;
     }
 
     const payload = {
-        origin: INSTANCE_ID,
+        origin: getYjsRedisCache().instanceId,
         documentId,
         generation,
         update: Buffer.from(update).toString("base64"),
     };
 
     try {
-        await yjsPublisher.publish(
+        await publisher.publish(
             YJS_CHANNEL,
             JSON.stringify(payload)
         );
@@ -99,23 +237,27 @@ export async function publishYjsUpdate(documentId, update, generation) {
 
 // Subscribe to updates from other backend instances.
 export async function subscribeToYjsUpdates() {
-    if (!isRedisOperational() || !yjsSubscriber.isOpen) {
-        return false;
-    }
+    const cache = getYjsRedisCache();
 
-    await yjsSubscriber.subscribe(YJS_CHANNEL, async (message) => {
+    return subscribeChannelOnce(YJS_CHANNEL, async (message) => {
         try {
             const payload = JSON.parse(message);
 
             // Ignore updates published by this instance.
-            if (payload.origin === INSTANCE_ID) return;
+            if (payload.origin === cache.instanceId) return;
 
             const { documentId, generation, update } = payload;
 
             // Check the authoritative generation in MongoDB.
             const currentGeneration = await getSharedDocumentGeneration(documentId);
 
-            if (currentGeneration === null || generation !== currentGeneration) {
+            if (currentGeneration === null) {
+                return;
+            }
+
+            setDocumentGenerationIfNewer(documentId, currentGeneration);
+
+            if (generation !== currentGeneration) {
                 console.log("[Yjs Redis] Rejected stale update:", {
                     documentId,
                     receivedGeneration: generation,
@@ -125,45 +267,44 @@ export async function subscribeToYjsUpdates() {
                 return;
             }
 
-            const ydoc = await getYDoc(documentId);
+            await withDocumentWriteLock(documentId, async () => {
+                // Re-check after acquiring lock in case a restore invalidated the cache concurrently.
+                const latestGeneration = await getSharedDocumentGeneration(documentId);
+                if (latestGeneration === null) return;
 
-            // Check again in case a restore happened while loading.
-            const latestGeneration = await getSharedDocumentGeneration(documentId);
+                setDocumentGenerationIfNewer(documentId, latestGeneration);
+                if (generation !== latestGeneration) return;
 
-            if (generation !== latestGeneration) return;
+                const ydoc = await getYDoc(documentId);
+                const binaryUpdate = Buffer.from(update, "base64");
 
-            const binaryUpdate = Buffer.from(update, "base64");
+                // Apply the update to this backend's local Y.Doc.
+                Y.applyUpdate(ydoc, binaryUpdate, "redis");
 
-            // Apply the update to this backend's local Y.Doc.
-            Y.applyUpdate(ydoc, binaryUpdate, "redis");
-
-            console.log(`[Yjs Redis] Applied remote update for ${documentId}`);
+                console.log(`[Yjs Redis] Applied remote update for ${documentId}`);
+            });
 
         } catch (error) {
             console.error("[Yjs Redis] Update error:", error);
         }
-    });
-
-    console.log("[Yjs Redis] Subscribed to update channel");
-    return true;
+    }, "update channel");
 }
-
-const RESTORE_CHANNEL = "syncspace:yjs:restores";
 
 // Publish a version restoration to other backend instances.
 export async function publishDocumentRestore(documentId, generation) {
-    if (!isRedisOperational() || !yjsPublisher.isOpen) {
+    const publisher = getRedisPublisher();
+    if (!isRedisOperational() || !publisher?.isOpen) {
         return false;
     }
 
     const payload = {
-        origin: INSTANCE_ID,
+        origin: getYjsRedisCache().instanceId,
         documentId,
         generation,
     };
 
     try {
-        await yjsPublisher.publish(
+        await publisher.publish(
             RESTORE_CHANNEL,
             JSON.stringify(payload)
         );
@@ -180,55 +321,119 @@ export async function publishDocumentRestore(documentId, generation) {
 
 // Listen for version restorations from other backend instances.
 export async function subscribeToYjsRestores() {
-    if (!isRedisOperational() || !yjsSubscriber.isOpen) {
-        return false;
-    }
+    const cache = getYjsRedisCache();
 
-    await yjsSubscriber.subscribe(RESTORE_CHANNEL, async (message) => {
+    return subscribeChannelOnce(RESTORE_CHANNEL, async (message) => {
         try {
             const payload = JSON.parse(message);
 
             // Ignore restorations initiated by this instance.
-            if (payload.origin === INSTANCE_ID) return;
+            if (payload.origin === cache.instanceId) return;
 
             const { documentId, generation } = payload;
 
-            // Confirm that this notification matches MongoDB.
-            const currentGeneration =
-                await getSharedDocumentGeneration(documentId);
+            // Confirm that this notification matches MongoDB and serialize invalidation with local writes.
+            await withDocumentWriteLock(documentId, async () => {
+                const currentGeneration =
+                    await getSharedDocumentGeneration(documentId);
 
-            if (currentGeneration === null ||
-                generation !== currentGeneration) {
-                return;
-            }
+                if (currentGeneration === null) {
+                    return;
+                }
 
-            // Remove old awareness state first.
-            removeAwareness(documentId);
+                // Always keep local generation tracking synced with the authoritative DB generation.
+                setDocumentGenerationIfNewer(documentId, currentGeneration);
 
-            // Invalidate the old cached Y.Doc.
-            const oldYDoc = removeYDoc(documentId);
+                if (generation !== currentGeneration) {
+                    return;
+                }
 
-            if (oldYDoc) {
-                oldYDoc.destroy();
-            }
+                // Cancel pending persistence from the old document state.
+                const timer = saveTimers.get(documentId);
+                if (timer) {
+                    clearTimeout(timer);
+                    saveTimers.delete(documentId);
+                }
 
-            // Cancel pending persistence from the old document state.
-            const timer = saveTimers.get(documentId);
+                // Abort and clear stale buffered accumulator updates from the old generation.
+                await clearAccumulator(documentId, "Document version restored");
 
-            if (timer) {
-                clearTimeout(timer);
-                saveTimers.delete(documentId);
-            }
+                // Remove old awareness state.
+                removeAwareness(documentId);
 
-            console.log(
-                `[Yjs Redis] Invalidated cached document after restore: ${documentId}`
-            );
+                // Invalidate the old cached Y.Doc so next access reloads the restored snapshot.
+                const oldYDoc = removeYDoc(documentId);
+                if (oldYDoc) {
+                    oldYDoc.destroy();
+                }
+
+                console.log(
+                    `[Yjs Redis] Invalidated cached document, accumulator, timers, and generation after restore: ${documentId} (gen=${generation})`
+                );
+            });
 
         } catch (error) {
             console.error("[Yjs Redis] Restore notification error:", error);
         }
-    });
+    }, "restore channel");
+}
 
-    console.log("[Yjs Redis] Subscribed to restore channel");
-    return true;
+/**
+ * Publishes a cross-instance document authorization/lifecycle control event over Redis Pub/Sub.
+ * Reuses the shared publisher client (no extra Redis connections).
+ */
+export async function publishDocumentControlEvent(event) {
+    const publisher = getRedisPublisher();
+    if (!isRedisOperational() || !publisher?.isOpen) {
+        return false;
+    }
+
+    const payload = {
+        origin: getYjsRedisCache().instanceId,
+        ...event,
+        timestamp: Date.now(),
+    };
+
+    try {
+        await publisher.publish(
+            CONTROL_CHANNEL,
+            JSON.stringify(payload)
+        );
+        return true;
+    } catch (err) {
+        console.error("[Doc Control Redis] Failed to publish control event:", formatRedisError(err));
+        return false;
+    }
+}
+
+/**
+ * Subscribes to cross-instance document control events (collaborator removal, role change, delete).
+ * Reuses the dedicated Yjs subscriber client (no extra Redis connections).
+ */
+export async function subscribeToDocumentControl(onControlEvent) {
+    const cache = getYjsRedisCache();
+    let handlerFn = onControlEvent;
+
+    if (!handlerFn) {
+        const mod = await import("./documentAccessControl.js");
+        handlerFn = mod.handleDocumentControlEvent;
+    }
+
+    return subscribeChannelOnce(CONTROL_CHANNEL, async (message) => {
+        try {
+            const payload = JSON.parse(message);
+
+            // Origin instance already applied the control event locally before/during publishing.
+            if (payload.origin === cache.instanceId) return;
+
+            if (!hasIO()) {
+                console.warn("[Doc Control Redis] Skipped event because Socket.IO is not initialized:", payload?.type);
+                return;
+            }
+
+            await handlerFn(getIO(), payload);
+        } catch (error) {
+            console.error("[Doc Control Redis] Control event error:", error);
+        }
+    }, "document control channel");
 }

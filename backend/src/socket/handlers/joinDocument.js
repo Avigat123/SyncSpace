@@ -1,7 +1,13 @@
 import * as Y from "yjs";
 import { encodeAwarenessUpdate } from "y-protocols/awareness";
 import Document from "../../models/document.model.js";
-import { activeUsers, withSocketRoomLock, setDocumentGenerationIfNewer } from "../store.js";
+import {
+    activeUsers,
+    withSocketRoomLock,
+    setDocumentGenerationIfNewer,
+    getAuthoritativeDocumentRole,
+} from "../store.js";
+import { getDocAuthEpoch } from "../documentAccessControl.js";
 import { getYDoc } from "../yjsStore.js";
 import { getAwareness } from "../awarenessStore.js";
 import leaveDocument from "./leaveDocument.js";
@@ -22,6 +28,8 @@ export default function joinDocument(io, socket) {
                 if (socket.documentId && socket.documentId !== documentId) {
                     await leaveDocument(io, socket)(socket.documentId);
                 }
+
+                const authEpochAtStart = getDocAuthEpoch(documentId);
 
                 // 1. Find the document
                 const document = await Document.findById(documentId);
@@ -49,13 +57,40 @@ export default function joinDocument(io, socket) {
                 // 3. Get (or create) the server-side Y.Doc
                 const ydoc = await getYDoc(documentId);
 
+                // Re-check permission BEFORE joining room if a revocation/role-change/delete
+                // occurred while MongoDB/Y.Doc was loading.
+                let authoritativeGen = document.generation ?? 0;
+                if (getDocAuthEpoch(documentId) !== authEpochAtStart) {
+                    const latestAuth = await getAuthoritativeDocumentRole(documentId, socket.user._id);
+                    if (!latestAuth.exists) {
+                        socket.emit("document-deleted", {
+                            documentId,
+                            message: "This document has been moved to trash by its owner.",
+                        });
+                        socket.disconnect(true);
+                        return;
+                    }
+                    if (!latestAuth.role) {
+                        socket.emit("access-revoked", {
+                            documentId,
+                            message: "Your access to this document has been removed.",
+                        });
+                        socket.disconnect(true);
+                        return;
+                    }
+                    role = latestAuth.role;
+                    authoritativeGen = latestAuth.generation ?? authoritativeGen;
+                }
+
                 // 4. Join the Socket.IO room
                 await socket.join(documentId);
+
                 socket.documentId = documentId;
                 socket.documentRole = role;
+                socket.roleVerifiedForDoc = documentId;
+                socket.roleVerifiedAt = Date.now();
 
                 // Authoritative generation from MongoDB document
-                const authoritativeGen = document.generation ?? 0;
                 const activeGen = setDocumentGenerationIfNewer(documentId, authoritativeGen);
 
                 socket.emit("document-generation", {

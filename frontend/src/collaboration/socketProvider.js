@@ -26,6 +26,7 @@ export function createSocketProvider({ socket, ydoc, awareness, documentId }) {
     let hasReceivedInitialSync = false;
     let hasReceivedGeneration = false;
     let isRecovering = false;
+    let hasSyncedAwarenessForJoin = false;
 
     // Helper: flush micro-batched local updates (strictly awaits IndexedDB commit before emit)
     const flushMicroBatch = async () => {
@@ -190,8 +191,24 @@ export function createSocketProvider({ socket, ydoc, awareness, documentId }) {
         }
 
         if (!destroyed) {
+            completeAwarenessHandshake();
             await flushPendingUpdates(generation);
         }
+    };
+
+    const completeAwarenessHandshake = () => {
+        if (
+            destroyed ||
+            hasSyncedAwarenessForJoin ||
+            !hasReceivedGeneration ||
+            !hasReceivedInitialSync
+        ) {
+            return;
+        }
+
+        hasSyncedAwarenessForJoin = true;
+        socket.emit("awareness-sync-request", { documentId });
+        sendInitialAwareness();
     };
 
     // --------------------------------------------------
@@ -293,6 +310,7 @@ export function createSocketProvider({ socket, ydoc, awareness, documentId }) {
         hasReceivedInitialSync = false;
         hasReceivedGeneration = false;
         isRecovering = false;
+        hasSyncedAwarenessForJoin = false;
 
         // Purge pre-restore pending updates from IndexedDB for this document
         clearPendingUpdatesForDocument(documentId).catch((err) => {
@@ -402,7 +420,7 @@ export function createSocketProvider({ socket, ydoc, awareness, documentId }) {
     socket.on("error", handleSocketError);
 
     // --------------------------------------------------
-    // 4. Join the document room & request initial awareness
+    // 4. Join the document room (awareness sync runs after generation + initial sync)
     // --------------------------------------------------
     function joinRoom() {
         if (destroyed) return;
@@ -410,27 +428,14 @@ export function createSocketProvider({ socket, ydoc, awareness, documentId }) {
         hasReceivedInitialSync = false;
         hasReceivedGeneration = false;
         isRecovering = false;
+        hasSyncedAwarenessForJoin = false;
 
         socket.emit("join-document", documentId);
-
-        // Request current awareness state from any existing clients in the room
-
-        //needed for debugging but fixed now 
-
-        // console.log("[AWARENESS SYNC REQUEST]", {
-        //     documentId,
-        //     socketId: socket.id,
-        //     clientId: awareness.clientID,
-        // });
-        socket.emit("awareness-sync-request", { documentId });
-
-        // Send our current presence after joining the room if available
-        setTimeout(() => {
-            sendInitialAwareness();
-        }, 50);
     }
 
-    joinRoom();
+    if (socket.connected) {
+        joinRoom();
+    }
 
     socket.on("connect", joinRoom);
 

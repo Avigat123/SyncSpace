@@ -99,7 +99,7 @@ export default function useCollaborativeEditor(documentId, role) {
       return;
     }
 
-    if (!socket.connected) {
+    if (!socket.connected && !socket.active) {
       socket.connect();
     }
 

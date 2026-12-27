@@ -5,6 +5,7 @@ export default function syncAwareness(io, socket) {
   return async function ({ documentId, clientID, update }) {
     try {
       if (!documentId || !update) return;
+      if (socket.documentId !== documentId || !socket.rooms.has(documentId)) return;
 
       if (clientID) {
         if (!socket.awarenessClientIds) {
@@ -51,6 +52,7 @@ export function syncAwarenessRequest(io, socket) {
   return function ({ documentId }) {
     try {
       if (!documentId) return;
+      if (socket.documentId !== documentId || !socket.rooms.has(documentId)) return;
 
       // needed for debugging but fixed now
 
@@ -73,6 +75,7 @@ export function syncAwarenessResponse(io, socket) {
   return function ({ documentId, targetSocketId, update }) {
     try {
       if (!documentId || !targetSocketId || !update) return;
+      if (socket.documentId !== documentId || !socket.rooms.has(documentId)) return;
 
       // console.log("[AWARENESS SYNC RESPONSE delivered]", {
 

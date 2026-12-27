@@ -3,7 +3,8 @@ import ApiError from "../utils/ApiError.js";
 import Version from "../models/version.model.js";
 import YjsUpdate from "../models/yjsUpdate.model.js";
 import { removeYDoc } from "../socket/yjsStore.js";
-import { saveTimers, incrementDocumentGeneration, withDocumentWriteLock } from "../socket/store.js";
+import { saveTimers, documentGenerations, withDocumentWriteLock } from "../socket/store.js";
+import { clearAccumulator } from "../socket/yjsAccumulator.js";
 import { removeAwareness } from "../socket/awarenessStore.js";
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // 30-day retention period
@@ -49,12 +50,30 @@ export const getDocumentById = async (documentId) => {
 };
 
 export const updateDocument = async (documentId, data) => {
+    const allowedUpdates = {};
+
+    if (data && typeof data === "object" && !Array.isArray(data)) {
+        if (typeof data.title === "string") {
+            const trimmedTitle = data.title.trim();
+            if (trimmedTitle) {
+                allowedUpdates.title = trimmedTitle;
+            }
+        }
+        if (typeof data.content === "string") {
+            allowedUpdates.content = data.content;
+        }
+    }
+
+    if (Object.keys(allowedUpdates).length === 0) {
+        throw new ApiError(400, "No valid editable fields provided");
+    }
+
     const document = await Document.findOneAndUpdate(
         {
             _id: documentId,
             isDeleted: { $ne: true },
         },
-        data,
+        { $set: allowedUpdates },
         {
             new: true,
             runValidators: true,
@@ -134,8 +153,10 @@ export const deleteDocument = async (documentId, userId) => {
             throw new ApiError(404, "Document not found");
         }
 
-        // Invalidate pending saves from the previous generation.
-        incrementDocumentGeneration(documentId);
+        // Abort pending accumulator batches and clear cache without inflating generation
+        // (soft-delete keeps MongoDB generation intact so restoring from Trash works cleanly).
+        await clearAccumulator(documentId, "Document has been deleted");
+        documentGenerations.delete(documentId);
 
         // Cancel pending debounced save.
         const timer = saveTimers.get(documentId);
@@ -232,7 +253,8 @@ export const permanentDeleteDocument = async (documentId, userId) => {
             throw new ApiError(404, "Document not found");
         }
 
-        incrementDocumentGeneration(documentId);
+        await clearAccumulator(documentId, "Document permanently deleted");
+        documentGenerations.delete(documentId);
         const timer = saveTimers.get(documentId);
         if (timer) {
             clearTimeout(timer);
@@ -264,7 +286,8 @@ export const emptyTrash = async (userId) => {
 
     for (const doc of trashedDocs) {
         const docId = doc._id.toString();
-        incrementDocumentGeneration(docId);
+        await clearAccumulator(docId, "Document permanently deleted");
+        documentGenerations.delete(docId);
         const timer = saveTimers.get(docId);
         if (timer) {
             clearTimeout(timer);

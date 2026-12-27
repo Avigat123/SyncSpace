@@ -112,11 +112,53 @@ export function cleanupDocumentState(documentId) {
     documentGenerations.delete(documentId);
 }
 
+export const ROLE_CACHE_TTL_MS = 5000;
+
 export async function getSharedDocumentGeneration(documentId) {
     const document = await Document.findById(documentId)
-        .select("generation");
+        .select("generation")
+        .lean();
 
     if (!document) return null;
 
     return document.generation ?? 0;
+}
+
+/**
+ * Queries MongoDB for the authoritative document existence, generation, and user role.
+ * Never relies on client claims or socket-cached permissions.
+ */
+export async function getAuthoritativeDocumentRole(documentId, userId) {
+    if (!documentId || !userId) {
+        return { exists: false, role: null, generation: null };
+    }
+
+    const document = await Document.findById(documentId)
+        .select("generation owner collaborators isDeleted")
+        .lean();
+
+    if (!document || document.isDeleted) {
+        return { exists: false, role: null, generation: null };
+    }
+
+    const userIdStr = userId.toString();
+    const ownerId = (document.owner?._id || document.owner)?.toString();
+
+    if (ownerId === userIdStr) {
+        return {
+            exists: true,
+            role: "owner",
+            generation: document.generation ?? 0,
+        };
+    }
+
+    const collaborator = document.collaborators?.find(
+        (c) => (c.user?._id || c.user)?.toString() === userIdStr
+    );
+
+    return {
+        exists: true,
+        role: collaborator?.role ?? null,
+        generation: document.generation ?? 0,
+    };
 }

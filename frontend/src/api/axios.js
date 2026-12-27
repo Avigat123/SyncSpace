@@ -1,5 +1,6 @@
+const configuredApiUrl = import.meta.env.VITE_API_URL?.trim();
 const BASE_URL =
-    import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+    configuredApiUrl || (import.meta.env.PROD ? "/api" : "http://localhost:5000/api");
 
 /**
  * Thin fetch wrapper that always sends credentials (cookies) and

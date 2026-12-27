@@ -5,7 +5,7 @@ import Document from "../models/document.model.js";
 import YjsUpdate from "../models/yjsUpdate.model.js";
 import { setYDoc } from "../socket/yjsStore.js";
 import { removeAwareness } from "../socket/awarenessStore.js";
-import { saveTimers, withDocumentWriteLock } from "../socket/store.js";
+import { saveTimers, withDocumentWriteLock, setDocumentGenerationIfNewer } from "../socket/store.js";
 import { clearAccumulator } from "../socket/yjsAccumulator.js";
 
 export async function restoreVersionState(documentId, versionId) {
@@ -68,6 +68,9 @@ export async function restoreVersionState(documentId, versionId) {
                 );
             });
 
+            // Advance local generation tracking immediately so stale updates are rejected.
+            setDocumentGenerationIfNewer(documentId, document.generation);
+
             // Cancel any pending local save.
             const timer = saveTimers.get(documentId);
 
@@ -77,7 +80,7 @@ export async function restoreVersionState(documentId, versionId) {
             }
 
             // Clean up any pending accumulator updates from previous generation.
-            await clearAccumulator(documentId);
+            await clearAccumulator(documentId, "Document version restored");
 
             // Clean up old awareness state.
             removeAwareness(documentId);

@@ -2,6 +2,8 @@
 
 **A real-time collaborative document editor built with React, TipTap, Yjs, Socket.IO, Node.js, Express, MongoDB, and Redis.**
 
+**Live Production:** https://syncspace-steel.vercel.app
+
 SyncSpace is a full-stack collaborative document editing platform that allows multiple users to work on the same document simultaneously. It uses Yjs CRDTs for conflict-free synchronization, Socket.IO for real-time communication, and MongoDB for durable document persistence.
 
 The project focuses on understanding production-oriented backend engineering, distributed systems, real-time collaboration, data consistency, and scalable application architecture.
@@ -22,6 +24,7 @@ The project focuses on understanding production-oriented backend engineering, di
 - [Project Structure](#-project-structure)
 - [Getting Started](#-getting-started)
 - [Environment Variables](#-environment-variables)
+- [Vercel Production Deployment](#-vercel-production-deployment)
 - [REST API Reference](#-rest-api-reference)
 - [Socket.IO Events](#-socketio-events)
 - [Important Design Decisions](#-important-design-decisions)
@@ -85,9 +88,9 @@ The application uses:
 | Manual Yjs snapshot compaction | Implemented and tested |
 | Automatic threshold-based snapshot compaction | Implemented and tested |
 | Distributed persistence hardening | Remaining work |
-| Production deployment | Planned |
+| Production deployment | Live ([syncspace-steel.vercel.app](https://syncspace-steel.vercel.app)) |
 
-*Implementation status reflects development and testing progress. It does not imply that every feature is production-ready.*
+*Implementation status reflects development, local Docker verification, and live Vercel deployment progress.*
 
 ### Key capabilities
 
@@ -653,6 +656,7 @@ JWT_SECRET=your_secure_jwt_secret
 NODE_ENV=development
 CLIENT_URL=http://localhost:5173
 REDIS_URL=redis://localhost:6379
+REDIS_REQUIRED=false
 ```
 
 Use the environment variable names expected by your actual configuration.
@@ -667,7 +671,7 @@ If using Docker:
 docker run -d \
   --name syncspace-redis \
   -p 6379:6379 \
-  redis:7-alpine
+  redis:8-alpine
 ```
 
 If the container already exists, start it with:
@@ -676,13 +680,19 @@ If the container already exists, start it with:
 docker start syncspace-redis
 ```
 
+Alternatively, run the full local production-like stack (Frontend, Backend, Redis 8, and Nginx on port 80) with Docker Compose:
+
+```bash
+docker compose up --build -d
+```
+
 ### 4. Start the backend
 
 ```bash
 npm run dev
 ```
 
-The backend should connect to MongoDB and Redis before starting the HTTP server.
+The backend connects to MongoDB and Redis (optional in development when `REDIS_REQUIRED=false`) before starting the HTTP server.
 
 ### 5. Configure the frontend
 
@@ -694,12 +704,11 @@ npm install
 npm run dev
 ```
 
-Configure the frontend API base URL according to the API client implementation.
-
-Example:
+Configure the frontend API and Socket.IO URLs in `frontend/.env` (see `frontend/.env.example`):
 
 ```env
 VITE_API_URL=http://localhost:5000/api
+VITE_SOCKET_URL=http://localhost:5000
 ```
 
 ### 6. Test collaboration
@@ -719,17 +728,64 @@ VITE_API_URL=http://localhost:5000/api
 
 ## ⚙️ Environment Variables
 
-| Variable | Purpose |
-|---|---|
-| `PORT` | Backend server port |
-| `MONGODB_URI` | MongoDB connection string |
-| `JWT_SECRET` | JWT signing and verification secret |
-| `NODE_ENV` | Runtime environment |
-| `CLIENT_URL` | Allowed frontend origin |
-| `REDIS_URL` | Redis connection URL |
-| `VITE_API_URL` | Frontend API base URL |
+Never commit real `.env` files or credentials to version control. Use the `.env*.example` templates as reference and configure production secrets directly in Vercel Project Settings (or your container orchestrator).
 
-Use the exact variable names expected by the application source code.
+| Variable | Scope | Purpose |
+|---|---|---|
+| `PORT` | Backend (local/Docker) | HTTP server port (`5000` default) |
+| `NODE_ENV` | Backend | Runtime environment (`development` or `production`) |
+| `CLIENT_URL` | Backend | Exact allowed origin or comma-separated origin allowlist (local dev, custom domains, production domain). On Vercel, each deployment's own `VERCEL_URL` / `VERCEL_BRANCH_URL` is also permitted dynamically. |
+| `MONGODB_URI` | Backend | MongoDB Atlas replica-set connection string (required for transactions) |
+| `JWT_SECRET` | Backend | High-entropy secret for signing and verifying HttpOnly JWT cookies |
+| `REDIS_URL` | Backend | Redis TCP URL (`redis://localhost:6379` locally; `redis://redis:6379` in Docker Compose; Upstash TCP/TLS `rediss://...` in Vercel production — **not** Upstash REST credentials) |
+| `REDIS_REQUIRED` | Backend | When `true` (required in production), initialization fails closed if Redis or the Socket.IO Redis adapter is unavailable |
+| `SOCKET_TRANSPORTS` | Backend (optional) | Comma-separated Socket.IO transports override. Leave unset for Docker/Nginx; set to `websocket` on Vercel |
+| `VITE_API_URL` | Frontend build | REST API base URL (`http://localhost:5000/api` in local dev; `/api` for same-origin Nginx/Vercel) |
+| `VITE_SOCKET_URL` | Frontend build | Socket.IO server URL (`http://localhost:5000` in local dev; `/` for same-origin Nginx/Vercel) |
+| `VITE_SOCKET_TRANSPORTS` | Frontend build (optional) | Comma-separated client transports override. Leave unset for Docker/Nginx (`polling,websocket`); set to `websocket` on Vercel |
+
+---
+
+## ☁️ Vercel Production Deployment
+
+SyncSpace is live in production at **https://syncspace-steel.vercel.app**.
+
+### Deployment Architecture
+
+SyncSpace uses **Vercel Services** to deploy the React/Vite frontend and the Node.js/Express 5 + Socket.IO backend inside a single Vercel project under one shared origin (preserving `HttpOnly; Secure; SameSite=Lax` cookie authentication across REST and WebSocket requests):
+
+- **Region & Runtime:** Mumbai (`bom1`) on Vercel Fluid compute (`nodejs22.x` pinned via `backend/package.json` `engines.node`, `maxDuration: 300` seconds).
+- **Frontend Service (`frontend/`):** Built with Vite as a static SPA with a catch-all rewrite to `/index.html`.
+- **Backend Service (`backend/`):** Express 5 framework using `backend/api/index.js`, which initializes MongoDB, Redis, Socket.IO, and Pub/Sub once per warm instance and exports the shared `http.Server` (without calling `listen()` or `process.exit()`).
+- **Top-level Routing (`vercel.json`):**
+  - `/api` and `/api/(.*)` → `backend`
+  - `/socket.io` and `/socket.io/(.*)` → `backend` (explicitly handles Socket.IO's trailing-slash `/socket.io/?EIO=4&transport=websocket` handshake)
+  - `/(.*)` → `frontend`
+- **Socket.IO WebSockets:** Runs over WebSocket-only transport (`SOCKET_TRANSPORTS=websocket` and `VITE_SOCKET_TRANSPORTS=websocket`). Because Fluid compute closes long-lived WebSocket connections when a function reaches its 300-second duration limit, the client uses automatic reconnection, room rejoining, and IndexedDB pending-update recovery.
+- **MongoDB Atlas (`ap-south-1`):** Uses a globally cached Mongoose connection promise across warm invocations with `maxPoolSize: 5` and `serverSelectionTimeoutMS: 5000`.
+- **Upstash Redis (`rediss://` TCP/TLS):** Uses persistent TCP/TLS Pub/Sub (not Upstash REST) for the Socket.IO Redis adapter, Yjs update/restore channels, and cross-instance document access-control notifications, with `REDIS_REQUIRED=true` enforcing fail-closed behavior.
+- **Upload Hygiene:** `.vercelignore` excludes local `.env*` files, `benchmark/`, and `docs/` from Vercel deployment bundles.
+
+### Vercel CLI Commands
+
+Deployment is managed through the Vercel CLI:
+
+```bash
+# Link local repository to the existing Vercel project (creates .vercel/, gitignored)
+vercel link
+
+# Deploy a Preview build for testing
+vercel deploy
+
+# Deploy directly to Production (after configuring Production env vars in Vercel)
+vercel deploy --prod
+
+# List recent deployments and inspect runtime logs
+vercel ls
+vercel logs --deployment <deployment-url>
+```
+
+> **Note:** Configure all required backend and `VITE_*` variables in **Vercel Project Settings → Environment Variables** (never expose `JWT_SECRET`, `MONGODB_URI`, or `REDIS_URL` in `VITE_*` variables).
 
 ---
 
@@ -854,11 +910,8 @@ SyncSpace has implemented several important backend systems, but further work is
 
 ### Deployment
 
-- Complete Docker configuration.
-- Configure Nginx and reverse proxying.
-- Add graceful shutdown and health checks.
-- Set up HTTPS, logging, and monitoring.
-- Deploy the frontend, backend, MongoDB, and Redis infrastructure.
+- Docker Compose, Nginx reverse proxy, graceful shutdown, health/readiness probes (`/api/health`, `/api/ready`), and live Vercel Services deployment (`https://syncspace-steel.vercel.app`) are configured.
+- Ongoing operational items: monitor Upstash Redis / Vercel Hobby usage quotas, verify long-session 300-second reconnect behavior in browsers, and optionally connect GitHub for automatic Preview deployments.
 
 ---
 

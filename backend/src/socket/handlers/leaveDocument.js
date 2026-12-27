@@ -25,10 +25,12 @@ export default function leaveDocument(io, socket) {
                 // 1. Leave the Socket.IO room
                 await socket.leave(targetDocId);
 
-                // 2. Clear documentId and documentRole on socket if it matches targetDocId
+                // 2. Clear documentId and cached role state on socket if it matches targetDocId
                 if (socket.documentId === targetDocId) {
                     socket.documentId = null;
                     socket.documentRole = null;
+                    socket.roleVerifiedForDoc = null;
+                    socket.roleVerifiedAt = 0;
                 }
 
                 // 3. Remove awareness state for this socket in this document if recorded

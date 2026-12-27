@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { withDocumentWriteLock } from "./store.js";
+import { withDocumentWriteLock, getDocumentGeneration } from "./store.js";
 import { persistYjsUpdate } from "../services/yjsUpdate.service.js";
 import { getYDoc } from "./yjsStore.js";
 import { publishYjsUpdate } from "./yjsRedis.js";
@@ -21,9 +21,14 @@ class DocumentAccumulator {
         this.timer = null;
         this.isProcessing = false;
         this.processingPromise = null;
+        this.aborted = false;
     }
 
     enqueue(item) {
+        if (this.aborted) {
+            item.reject(new Error("Document accumulator invalidated"));
+            return;
+        }
         this.queue.push(item);
 
         if (!this.isProcessing) {
@@ -58,6 +63,19 @@ class DocumentAccumulator {
                 // Serialize persistence using withDocumentWriteLock
                 await withDocumentWriteLock(documentId, async () => {
                     const t_lock_acquired = process.hrtime.bigint();
+
+                    // Abort obsolete batches invalidated by a restore or deletion before hitting MongoDB.
+                    if (this.aborted || generation < getDocumentGeneration(documentId)) {
+                        console.warn("[yjsAccumulator] Batch aborted before persistence (stale generation or invalidated):", {
+                            documentId,
+                            generation,
+                            currentGeneration: getDocumentGeneration(documentId),
+                        });
+                        for (const item of batch) {
+                            item.reject(new Error("Document version changed or invalidated"));
+                        }
+                        return;
+                    }
 
                     // 1. Merge updates
                     const updates = batch.map((b) => b.binaryUpdate);
@@ -258,6 +276,12 @@ export async function enqueueDocumentUpdate({
     updateId,
     t_server_recv,
 }) {
+    // Reject updates that are already older than the known authoritative generation.
+    const knownGeneration = getDocumentGeneration(documentId);
+    if (generation < knownGeneration) {
+        throw new Error(`Stale document generation: received ${generation}, current ${knownGeneration}`);
+    }
+
     let acc = accumulators.get(documentId);
 
     // If accumulator exists but generation changed (e.g. version restored), await flush of old generation first
@@ -286,11 +310,13 @@ export async function enqueueDocumentUpdate({
 }
 
 /**
- * Clear any buffered accumulator updates for a document (called during version restoration).
+ * Clear any buffered accumulator updates for a document (called during version restoration or deletion).
  */
-export async function clearAccumulator(documentId) {
+export async function clearAccumulator(documentId, reason = "Document version restored") {
     const acc = accumulators.get(documentId);
     if (!acc) return;
+
+    acc.aborted = true;
 
     if (acc.timer) {
         clearTimeout(acc.timer);
@@ -298,7 +324,7 @@ export async function clearAccumulator(documentId) {
     }
 
     for (const item of acc.queue) {
-        item.reject(new Error("Document version restored"));
+        item.reject(new Error(reason));
     }
     acc.queue.length = 0;
     accumulators.delete(documentId);

@@ -1,0 +1,12 @@
+# Exclude local environment files containing secrets from Vercel uploads
+.env
+.env.*
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
+
+# Keep non-secret example templates excluded as well (not needed at runtime)
+# Exclude local-only artifacts not required for builds
+benchmark
+docs

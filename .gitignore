@@ -8,3 +8,7 @@ build
 .vscode
 
 .DS_Store
+.vercel
+.env*
+benchmark/
+*.log

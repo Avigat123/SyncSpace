@@ -1,5 +1,18 @@
 import { enqueueDocumentUpdate } from "../yjsAccumulator.js";
-import Document from "../../models/document.model.js";
+import {
+    ROLE_CACHE_TTL_MS,
+    getAuthoritativeDocumentRole,
+    getDocumentGeneration,
+    setDocumentGenerationIfNewer,
+} from "../store.js";
+import { isRedisMandatory, isRedisOperational } from "../../config/redis.js";
+
+function clearSocketAuthState(socket) {
+    socket.documentId = null;
+    socket.documentRole = null;
+    socket.roleVerifiedForDoc = null;
+    socket.roleVerifiedAt = 0;
+}
 
 export default function syncYjs(io, socket) {
     return async function ({ documentId, update, generation, updateId, clientTimings }) {
@@ -15,7 +28,7 @@ export default function syncYjs(io, socket) {
                 return;
             }
 
-            // 2. Validate room membership and document ID (with self-heal for room state)
+            // 2. Validate room membership and document ID
             const isSocketInRoom = socket.rooms.has(documentId);
             if (socket.documentId !== documentId && !isSocketInRoom) {
                 console.warn(
@@ -25,33 +38,67 @@ export default function syncYjs(io, socket) {
                 return;
             }
 
-            if (!isSocketInRoom) {
-                await socket.join(documentId);
-            }
-            if (socket.documentId !== documentId) {
-                socket.documentId = documentId;
-            }
+            // 3. Revalidate permission against MongoDB whenever:
+            //    - cached role is missing or belongs to another document
+            //    - short TTL (5s) has expired (bounds staleness if a control event was delayed/lost)
+            //    - Redis is mandatory (distributed prod) but currently unavailable (cannot trust pub/sub revocation)
+            const now = Date.now();
+            const isCacheFresh =
+                socket.documentRole &&
+                socket.roleVerifiedForDoc === documentId &&
+                now - (socket.roleVerifiedAt ?? 0) < ROLE_CACHE_TTL_MS;
+            const mustRevalidateForRedis = isRedisMandatory() && !isRedisOperational();
 
-            // 3. Fast-path editor permission validation using cached socket role
             let role = socket.documentRole;
-            if (!role) {
-                const document = await Document.findById(documentId)
-                    .select("generation owner collaborators isDeleted")
-                    .lean();
+            let authoritativeGeneration = getDocumentGeneration(documentId);
 
-                if (!document || document.isDeleted) {
-                    console.warn("[Diagnostic:Backend] sync-yjs REJECTED: Document not found or in trash:", documentId);
-                    socket.emit("error", "Document not found or moved to trash");
+            if (!isCacheFresh || mustRevalidateForRedis) {
+                let authState;
+                try {
+                    authState = await getAuthoritativeDocumentRole(documentId, socket.user._id);
+                } catch (authErr) {
+                    console.error("[syncYjs] Permission verification failed; rejecting update (fail-closed):", authErr);
+                    socket.emit("error", "Unable to verify document permissions");
                     return;
                 }
 
-                const isOwner = (document.owner?._id || document.owner).toString() === socket.user._id.toString();
-                const collaborator = document.collaborators?.find(
-                    (c) => (c.user?._id || c.user).toString() === socket.user._id.toString()
-                );
+                if (!authState.exists) {
+                    clearSocketAuthState(socket);
+                    await socket.leave(documentId);
+                    socket.emit("document-deleted", {
+                        documentId,
+                        message: "This document has been moved to trash by its owner.",
+                    });
+                    socket.disconnect(true);
+                    return;
+                }
 
-                role = isOwner ? "owner" : collaborator?.role;
+                if (!authState.role) {
+                    clearSocketAuthState(socket);
+                    await socket.leave(documentId);
+                    socket.emit("access-revoked", {
+                        documentId,
+                        message: "Your access to this document has been removed.",
+                    });
+                    socket.disconnect(true);
+                    return;
+                }
+
+                if (socket.documentRole && socket.documentRole !== authState.role) {
+                    socket.emit("collaborator-role-updated", {
+                        documentId,
+                        role: authState.role,
+                    });
+                }
+
+                role = authState.role;
                 socket.documentRole = role;
+                socket.roleVerifiedForDoc = documentId;
+                socket.roleVerifiedAt = now;
+                authoritativeGeneration = setDocumentGenerationIfNewer(
+                    documentId,
+                    authState.generation
+                );
             }
 
             if (role !== "owner" && role !== "editor") {
@@ -60,7 +107,25 @@ export default function syncYjs(io, socket) {
                 return;
             }
 
+            // Rejoin room only after permission has been verified.
+            if (!isSocketInRoom) {
+                await socket.join(documentId);
+            }
+            if (socket.documentId !== documentId) {
+                socket.documentId = documentId;
+            }
+
             const currentGeneration = generation ?? 0;
+            if (currentGeneration < authoritativeGeneration) {
+                console.warn("[syncYjs] Rejected stale-generation update:", {
+                    documentId,
+                    receivedGeneration: currentGeneration,
+                    authoritativeGeneration,
+                });
+                socket.emit("error", "Document has been restored to a newer version");
+                return;
+            }
+
             const binaryUpdate = Buffer.isBuffer(update)
                 ? update
                 : update instanceof Uint8Array
